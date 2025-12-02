@@ -97,7 +97,14 @@ class KimiK2Detector(BaseFormatDetector):
                     )
                 )
 
-            content = text[: text.find(self.bot_token)]
+            # Avoid leaking any assistant-facing text before tool calls.
+            content = ""
+            preamble = text[: text.find(self.bot_token)].strip()
+            if preamble:
+                logger.debug(
+                    "Dropping prefix before kimi-k2 tool calls: %s",
+                    preamble[:80].replace("\n", " "),
+                )
             return StreamingParseResult(normal_text=content, calls=tool_calls)
 
         except Exception as e:
@@ -120,11 +127,19 @@ class KimiK2Detector(BaseFormatDetector):
         )
 
         if not has_tool_call:
-            self._buffer = ""
+            # Hold back short "thinking" style prefixes to avoid flashing them to users
+            trimmed = current_text.strip()
+            thinking_prefix = trimmed.lower().startswith(("thinking", "<think>"))
+            if thinking_prefix and len(current_text) < 512:
+                return StreamingParseResult(normal_text="")
+
+            cleaned_text = current_text
             for e_token in [self.eot_token, self.tool_call_end_token]:
-                if e_token in new_text:
-                    new_text = new_text.replace(e_token, "")
-            return StreamingParseResult(normal_text=new_text)
+                if e_token in cleaned_text:
+                    cleaned_text = cleaned_text.replace(e_token, "")
+
+            self._buffer = ""
+            return StreamingParseResult(normal_text=cleaned_text)
 
         if not hasattr(self, "_tool_indices"):
             self._tool_indices = self._get_tool_indices(tools)
